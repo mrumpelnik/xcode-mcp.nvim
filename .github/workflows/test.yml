@@ -1,0 +1,32 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # GitHub-hosted macOS runners do not provide an Xcode 27 label. The
+    # mocked suite only needs a standard macOS runner; real Xcode testing is
+    # performed manually against the documented Xcode 27 requirements.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install Neovim
+        run: |
+          if ! command -v nvim >/dev/null 2>&1; then
+            brew install neovim
+          fi
+      - name: Install Lua tooling
+        run: brew install stylua luacheck
+      - name: Check formatting
+        run: stylua --check lua tests
+      - name: Run luacheck
+        run: luacheck lua tests
+      - name: Run tests
+        run: nvim --headless -u NONE -i NONE --cmd 'set rtp^=.' -l tests/xcode_spec.lua

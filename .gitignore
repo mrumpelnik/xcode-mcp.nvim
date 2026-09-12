@@ -1,0 +1,22 @@
+# Neovim state and editor artifacts
+nvim.log
+.nvimlog
+*.swp
+*.swo
+*.swn
+*.un~
+*.tmp
+
+# Test and coverage output
+coverage/
+.coverage/
+luacov.stats.out
+luacov.report.out
+
+# macOS metadata
+.DS_Store
+
+# Local development configuration
+.env
+.env.*
+!.env.example

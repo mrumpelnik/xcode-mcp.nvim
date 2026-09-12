@@ -1,0 +1,109 @@
+*xcode-mcp.nvim*  Use Xcode's headless MCP server from Neovim
+
+==============================================================================
+CONTENTS                                                            *xcode-mcp*
+
+Introduction ...................................................... |xcode-intro|
+Setup ............................................................. |xcode-setup|
+Commands .......................................................... |xcode-commands|
+Configuration ..................................................... |xcode-config|
+Lua API ............................................................ |xcode-api|
+
+==============================================================================
+INTRODUCTION                                                        *xcode-intro*
+
+xcode-mcp.nvim integrates Neovim with Xcode 27's headless Model Context
+Protocol (MCP) server. It supports workspace selection, building, running,
+testing, console output, SwiftUI previews, diagnostics, device interaction,
+and optional DAP debugging.
+
+Requirements:
+- macOS
+- Neovim 0.10 or newer
+- Xcode 27 with `xcrun mcpbridge` available
+
+Enable the service once outside Neovim: >
+  sudo xcrun mcp-server enable
+  xcrun mcp-server open /absolute/path/to/MyApp.xcodeproj
+<
+
+==============================================================================
+SETUP                                                               *xcode-setup*
+
+Install the plugin with a plugin manager and call `xcode.setup()`. For
+lazy.nvim: >
+  {
+    "mrumpelnik/xcode-mcp.nvim",
+    lazy = false,
+    config = function()
+      require("xcode").setup()
+    end,
+  }
+<
+
+The default transport starts xcrun mcpbridge on first use. A custom MCP
+transport can be supplied with the `mcp` option or `xcode.set_mcp()`.
+
+==============================================================================
+COMMANDS                                                           *xcode-commands*
+
+Workspace: >
+  :XcodeOpenWorkspace [path]       Open or select a workspace
+  :XcodeCloseWorkspace             Close the selected workspace
+  :XcodeSelectScheme               Select the active scheme
+  :XcodeSwitchScheme [name]        Switch scheme
+  :XcodeSelectRunDestination       Select the run destination
+<
+
+Build and runtime: >
+  :XcodeBuild                      Build the project
+  :XcodeBuildForTesting            Build for testing
+  :XcodeRunProject                 Run the project
+  :XcodeStopProject                Stop the project
+  :XcodeToggleConsole              Toggle console output
+  :XcodeRenderPreview              Render a SwiftUI preview
+<
+
+Testing and diagnostics: >
+  :XcodeTestExplorer               Open the test explorer
+  :XcodeRunAllTests                Run all tests
+  :XcodeRunSelectedTests           Run selected tests
+  :XcodeRunTestAtCursor            Run the test at the cursor
+  :XcodeRefreshCodeIssues          Refresh compiler issues
+<
+
+Use the README and REFERENCE.md files in the repository for the complete
+command and API reference.
+
+==============================================================================
+CONFIGURATION                                                       *xcode-config*
+
+The stdio transport's `long_running_request_timeout_sec` uses the regular
+`request_timeout_sec` when it is zero or unset, so default requests remain
+bounded.
+
+Configuration is passed to |xcode.setup()|. Use |:checkhealth| for native
+connection diagnostics. Important options include
+`developer_dir`, `project`, `startup`, `mcp_stdio`, `quickfix`, `console`,
+`preview`, `test_explorer`, `build_server`, and `dap`. See the REFERENCE.md
+file in the repository for all options and defaults.
+
+==============================================================================
+LUA API                                                            *xcode-api*
+
+The public API is exposed by `require("xcode")`. Common entry points are: >
+  local xcode = require("xcode")
+  xcode.setup({})
+  xcode.open("/path/to/App.xcworkspace")
+  xcode.build()
+  xcode.run()
+  xcode.test_all()
+<
+
+Operations are asynchronous and accept callbacks with `(value, err,
+metadata)`. `xcode.status()` returns compact state by default; pass
+`{ details = true }` for cached lists and raw results. See |REFERENCE.md| for
+the full contract and optional integrations.
+
+==============================================================================
+ vim:tw=78:ts=8:ft=help:norl:
