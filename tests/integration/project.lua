@@ -226,6 +226,52 @@ return function(ctx)
   end)
   equal(state.get().workspace.scheme, "Tests", "switched scheme")
 
+  do
+    local picker_callback
+    local picker_items
+    config.setup({
+      notify = false,
+      ui = {
+        select = function(items, opts, callback)
+          picker_items = items
+          picker_callback = callback
+          return { title = opts.prompt }
+        end,
+      },
+      build_server = { enabled = false },
+    })
+    state.set_workspace({
+      id = "workspace-test",
+      path = ctx.workspace_path,
+      scheme = "App",
+      destination = "iPhone 17 Pro",
+    })
+    local switch_calls_before = ctx.call_count("XcodeSwitchScheme")
+    local selected_from_picker
+    scheme.select_scheme(function(result, err)
+      selected_from_picker = { result = result, error = err }
+    end)
+    wait_for(function()
+      return picker_callback ~= nil
+    end)
+    equal(
+      ctx.call_count("XcodeSwitchScheme"),
+      switch_calls_before,
+      "picker handles are not treated as synchronous scheme selections"
+    )
+    equal(state.get().workspace.scheme, "App", "picker handle does not change the scheme")
+
+    picker_callback(picker_items[2], 2)
+    wait_for(function()
+      return selected_from_picker ~= nil
+    end)
+    assert(selected_from_picker.error == nil, vim.inspect(selected_from_picker.error))
+    equal(state.get().workspace.scheme, "Tests", "asynchronous picker selection switches the scheme")
+    equal(calls[#calls].name, "XcodeSwitchScheme", "asynchronous picker selection calls the switch tool")
+    equal(calls[#calls].args.schemeName, "Tests", "asynchronous picker selection uses the chosen scheme")
+    config.setup({ notify = false, build_server = { enabled = false } })
+  end
+
   local listed_test_plans
   test_plans.list(function(items, err, result)
     listed_test_plans = { items = items, error = err, result = result }

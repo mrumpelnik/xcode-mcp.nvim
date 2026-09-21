@@ -2,6 +2,18 @@ local config = require("xcode.config")
 
 local M = {}
 
+local function matches_item(items, candidate)
+  for _, item in ipairs(items) do
+    if item == candidate then
+      return true
+    end
+    if type(item) == "table" and type(candidate) == "table" and vim.deep_equal(item, candidate) then
+      return true
+    end
+  end
+  return false
+end
+
 function M.select(items, opts, callback)
   opts = opts or {}
   callback = callback or function() end
@@ -36,7 +48,7 @@ function M.select(items, opts, callback)
     end
     return
   end
-  if result ~= nil then
+  if result ~= nil and matches_item(items, result) then
     done(result)
   end
 end
