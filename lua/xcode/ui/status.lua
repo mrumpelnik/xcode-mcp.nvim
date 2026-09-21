@@ -23,6 +23,38 @@ local function test_plan_value(status)
   return "unknown"
 end
 
+local function progress_label(progress)
+  if progress.message ~= nil and tostring(progress.message) ~= "" then
+    return tostring(progress.message)
+  end
+  local labels = {
+    BuildProject = "Building",
+    RenderPreview = "Rendering preview",
+    RunAllTests = "Running tests",
+    RunSomeTests = "Running tests",
+    RunProject = "Running",
+  }
+  return labels[progress.tool] or progress.tool or "Working"
+end
+
+function M.activity()
+  local current = state.get().mcp_progress
+  if current then
+    return progress_label(current)
+  end
+
+  local operations = state.get().operations or {}
+  local names = { "build", "test", "run", "preview", "device", "dap" }
+  for _, name in ipairs(names) do
+    local operation = operations[name]
+    if operation then
+      local phase = operation.phase or "in progress"
+      return name .. " · " .. phase
+    end
+  end
+  return ""
+end
+
 local function connection_hint(error)
   local message = tostring(error or ""):lower()
   if message:find("approv", 1, true) or message:find("permission", 1, true) then

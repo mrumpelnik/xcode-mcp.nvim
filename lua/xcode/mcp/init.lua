@@ -14,6 +14,7 @@ local last_error
 local last_transport_error
 local transport_generation = 0
 local active_requests = {}
+local next_progress_id = 0
 local disconnecting_transport
 
 local function schedule(callback, ...)
@@ -24,6 +25,13 @@ local function schedule(callback, ...)
   vim.schedule(function()
     callback(unpack(values, 1, values.n))
   end)
+end
+
+local function emit_configured_progress(progress)
+  local configured_progress = config.get().ui and config.get().ui.progress
+  if type(configured_progress) == "function" then
+    schedule(configured_progress, vim.deepcopy(progress))
+  end
 end
 
 local function close_timer(timer)
@@ -38,6 +46,26 @@ end
 
 local error_message = function(err)
   return errors.message(err, "unknown MCP error")
+end
+
+local function terminal_progress(request, status, err)
+  local message
+  if err then
+    message = error_message(err)
+  elseif status == "success" then
+    message = request.tool .. " completed"
+  else
+    message = request.tool .. " " .. status
+  end
+  return {
+    id = request.progress_id,
+    tool = request.tool,
+    status = status,
+    phase = status,
+    terminal = true,
+    done = true,
+    message = message,
+  }
 end
 
 local function remember_error(err, transport_error)
@@ -208,13 +236,13 @@ local function disconnect_transport(value)
   end
 end
 
-local function cancel_active_requests(message)
+local function cancel_active_requests(message, terminal_status)
   local requests = {}
   for _, request in pairs(active_requests) do
     table.insert(requests, request)
   end
   for _, request in ipairs(requests) do
-    request.cancel(message)
+    request.cancel(message, terminal_status)
   end
 end
 
@@ -225,7 +253,7 @@ local function handle_transport_loss(value, err)
   local intentional = disconnecting_transport == value
   disconnecting_transport = nil
   transport_generation = transport_generation + 1
-  cancel_active_requests("MCP connection lost")
+  cancel_active_requests("MCP connection lost", "disconnected")
   capabilities = nil
   capabilities_discovered = false
   discovered_tools = nil
@@ -261,7 +289,7 @@ function M.set_transport(value)
   disconnecting_transport = nil
   if transport ~= value then
     transport_generation = transport_generation + 1
-    cancel_active_requests("MCP transport changed")
+    cancel_active_requests("MCP transport changed", "cancelled")
     disconnect_transport(transport)
     transport = value
     state.reset()
@@ -363,7 +391,7 @@ end
 function M.disconnect(callback)
   disconnecting_transport = transport
   transport_generation = transport_generation + 1
-  cancel_active_requests("MCP connection disconnected")
+  cancel_active_requests("MCP connection disconnected", "disconnected")
   state.reset()
   capabilities = nil
   capabilities_discovered = false
@@ -501,6 +529,12 @@ end
 
 function M.call(tool, args, callback, options)
   callback = callback or function() end
+  next_progress_id = next_progress_id + 1
+  local progress_id = next_progress_id
+  local request = {
+    progress_id = progress_id,
+    tool = tool,
+  }
   local call = method({ "call", "call_tool", "invoke" })
   if not call then
     local err = make_error("MCP connection unavailable", tool, nil, {
@@ -509,6 +543,7 @@ function M.call(tool, args, callback, options)
       pre_dispatch = true,
     })
     remember_error(err, true)
+    emit_configured_progress(terminal_progress(request, "failure", err))
     schedule(callback, nil, err)
     return nil
   end
@@ -519,6 +554,7 @@ function M.call(tool, args, callback, options)
       pre_dispatch = true,
     })
     remember_error(err, false)
+    emit_configured_progress(terminal_progress(request, "failure", err))
     schedule(callback, nil, err)
     return nil
   end
@@ -531,11 +567,9 @@ function M.call(tool, args, callback, options)
   local done = false
   local immediate_return
   local has_dispatch_provenance = type(request_transport) == "table" and request_transport.dispatch_provenance == true
-  local request = {
-    dispatched = has_dispatch_provenance and false or nil,
-    dispatch_state = has_dispatch_provenance and "starting" or "unknown",
-    write_started = false,
-  }
+  request.dispatched = has_dispatch_provenance and false or nil
+  request.dispatch_state = has_dispatch_provenance and "starting" or "unknown"
+  request.write_started = false
 
   local function update_dispatch(info)
     if type(info) ~= "table" then
@@ -558,17 +592,22 @@ function M.call(tool, args, callback, options)
     return changed
   end
 
-  local function finish(result, err)
+  local function finish(result, err, terminal_status)
     if done then
       return
     end
     done = true
     active_requests[request] = nil
+    state.clear_mcp_progress(request.progress_id)
     close_timer(request.retry_timer)
     request.retry_timer = nil
     close_timer(request.approval_timer)
     request.approval_timer = nil
     local normalized, normalize_err = M.normalize(result, errors.with_dispatch(err, request), tool)
+    if not terminal_status then
+      terminal_status = normalize_err and (normalize_err.disconnected and "disconnected" or "failure") or "success"
+    end
+    emit_configured_progress(terminal_progress(request, terminal_status, normalize_err))
     schedule(callback, normalized, normalize_err)
     if normalize_err then
       remember_error(normalize_err)
@@ -578,14 +617,15 @@ function M.call(tool, args, callback, options)
     end
   end
 
-  request.cancel = function(message)
+  request.cancel = function(message, terminal_status)
     finish(
       nil,
       make_error(message, tool, nil, {
         dispatched = request.dispatched,
         dispatch_state = request.dispatch_state,
         write_started = request.write_started,
-      })
+      }),
+      terminal_status or "cancelled"
     )
   end
   active_requests[request] = request
@@ -662,6 +702,19 @@ function M.call(tool, args, callback, options)
     local transport_options = {
       on_dispatch = function(info)
         update_dispatch(info)
+      end,
+      on_progress = function(progress)
+        if done then
+          return
+        end
+        local values = type(progress) == "table" and vim.deepcopy(progress) or {}
+        values.id = request.progress_id
+        values.tool = request.tool
+        state.set_mcp_progress(values)
+        emit_configured_progress(values)
+        if type(options) == "table" and type(options.on_progress) == "function" then
+          schedule(options.on_progress, vim.deepcopy(values))
+        end
       end,
     }
     local ok, returned = pcall(call, tool, args or {}, function(result, err, dispatch)

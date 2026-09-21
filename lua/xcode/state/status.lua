@@ -150,6 +150,7 @@ function M.build(data, options)
     test_selected = selection.count or 0,
     building = data.building,
     running = data.running,
+    mcp_progress = vim.deepcopy(data.mcp_progress),
     operations = operations,
     stale_operations = stale_operations,
     last_operation = last_operation,

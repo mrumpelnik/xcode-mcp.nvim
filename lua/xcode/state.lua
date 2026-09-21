@@ -32,6 +32,7 @@ local initial = {
   last_device = nil,
   test_selection = nil,
   capabilities = nil,
+  mcp_progress = nil,
 }
 
 local data = vim.deepcopy(initial)
@@ -263,6 +264,19 @@ end
 
 function M.operation(name)
   return data.operations[name]
+end
+
+function M.set_mcp_progress(progress)
+  data.mcp_progress = vim.deepcopy(progress)
+  notify_changed()
+  return data.mcp_progress
+end
+
+function M.clear_mcp_progress(progress_id)
+  if data.mcp_progress and (progress_id == nil or data.mcp_progress.id == progress_id) then
+    data.mcp_progress = nil
+    notify_changed()
+  end
 end
 
 function M.reconcile_operation(name, operation_id)

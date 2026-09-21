@@ -64,8 +64,12 @@ function M.is_connected()
   return mcp.is_connected()
 end
 
-function M.call(tool, args, callback)
-  return mcp.call(tool, args, callback)
+function M.call(tool, args, callback, options)
+  return mcp.call(tool, args, callback, options)
+end
+
+function M.activity()
+  return status.activity()
 end
 
 function M.open(path, callback)

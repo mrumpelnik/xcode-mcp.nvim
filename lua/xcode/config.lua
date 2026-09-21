@@ -8,6 +8,8 @@ local defaults = {
   mcp_stdio = {
     request_timeout_sec = 120,
     long_running_request_timeout_sec = 0,
+    trace = false,
+    trace_path = nil,
   },
   mcp_approval = {
     timeout_sec = 120,
@@ -67,6 +69,9 @@ local defaults = {
   ui = {
     select = nil,
     notify = nil,
+    -- Optional callback for live MCP progress. The plugin does not choose a
+    -- notification or statusline implementation by default.
+    progress = nil,
   },
   notify = true,
   debug = false,

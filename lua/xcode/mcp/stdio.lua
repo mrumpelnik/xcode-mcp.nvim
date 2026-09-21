@@ -61,6 +61,30 @@ function Transport:_log(message)
   end
 end
 
+function Transport:_trace(direction, message)
+  if not self.trace then
+    return
+  end
+  local ok, encoded = pcall(vim.json.encode, { direction = direction, message = message })
+  if not ok then
+    self:_log("could not encode MCP trace message: " .. tostring(encoded))
+    return
+  end
+  local file, open_error = io.open(self.trace_path, "a")
+  if not file then
+    self:_log("could not open MCP trace file: " .. tostring(open_error))
+    return
+  end
+  local write_ok, write_error = pcall(function()
+    file:write(encoded, "\n")
+    file:close()
+  end)
+  if not write_ok then
+    pcall(file.close, file)
+    self:_log("could not write MCP trace file: " .. tostring(write_error))
+  end
+end
+
 function Transport:_fail_waiters(err)
   local waiters = self.ready_waiters
   self.ready_waiters = {}
@@ -72,6 +96,9 @@ end
 function Transport:_fail_pending(err)
   local pending = self.pending
   self.pending = {}
+  -- Replace the index before invoking callbacks. A callback may start a new
+  -- request, and that request must not be removed by this cleanup pass.
+  self.pending_progress = {}
   for _, request in pairs(pending) do
     close_timer(request.timer)
     local failure = vim.deepcopy(err)
@@ -103,6 +130,7 @@ function Transport:_reset_connection()
   self.protocol_version = nil
   self.server_info = nil
   self.stdout_line_parts = {}
+  self.pending_progress = {}
 end
 
 function Transport:_on_exit(job_id, code, event)
@@ -163,6 +191,7 @@ function Transport:_on_message(line)
     self:_log("received invalid JSON-RPC message: " .. line)
     return
   end
+  self:_trace("receive", message)
 
   if message.id ~= nil then
     local callback = self.pending[message.id]
@@ -171,11 +200,28 @@ function Transport:_on_message(line)
       return
     end
     self.pending[message.id] = nil
+    if callback.progress_token then
+      self.pending_progress[callback.progress_token] = nil
+    end
     close_timer(callback.timer)
     if message.error ~= nil then
       callback.callback(nil, make_error(errors.message(message.error, "unknown MCP transport error"), message.error))
     else
       callback.callback(message.result, nil)
+    end
+    return
+  end
+
+  if message.method == "notifications/progress" then
+    local params = message.params
+    local token = type(params) == "table" and params.progressToken or nil
+    local request = token ~= nil and self.pending_progress[token] or nil
+    if not request then
+      self:_log("received progress for an unknown request")
+      return
+    end
+    if request.on_progress then
+      pcall(request.on_progress, params)
     end
     return
   end
@@ -228,6 +274,7 @@ function Transport:_send(message)
     offset = offset + sent
   end
 
+  self:_trace("send", message)
   return true, nil, {
     dispatched = true,
     dispatch_state = "sent",
@@ -238,8 +285,18 @@ end
 function Transport:_request(method, params, callback, options)
   self.next_id = self.next_id + 1
   local id = self.next_id
-  local request = { callback = callback }
+  options = options or {}
+  local progress_token = "xcode-mcp.nvim:" .. tostring(id)
+  local request = {
+    callback = callback,
+    on_progress = options.on_progress,
+    progress_token = progress_token,
+  }
   self.pending[id] = request
+  self.pending_progress[progress_token] = request
+  local request_params = vim.deepcopy(params or {})
+  request_params._meta = type(request_params._meta) == "table" and request_params._meta or {}
+  request_params._meta.progressToken = progress_token
 
   local timeout = request_timeout(self, method, params)
   if timeout and timeout > 0 then
@@ -251,6 +308,7 @@ function Transport:_request(method, params, callback, options)
           return
         end
         self.pending[id] = nil
+        self.pending_progress[progress_token] = nil
         close_timer(timer)
         callback(
           nil,
@@ -264,12 +322,22 @@ function Transport:_request(method, params, callback, options)
     end)
   end
 
-  local ok, err, dispatch = self:_send({
+  local send_ok, ok, err, dispatch = pcall(self._send, self, {
     jsonrpc = "2.0",
     id = id,
     method = method,
-    params = params,
+    params = request_params,
   })
+  if not send_ok then
+    local send_error = ok
+    ok = nil
+    err = make_error("could not write to mcpbridge: " .. tostring(send_error), send_error, {
+      dispatched = false,
+      dispatch_state = "not_started",
+      write_started = false,
+      pre_dispatch = true,
+    })
+  end
   if dispatch then
     request.dispatched = dispatch.dispatched
     request.dispatch_state = dispatch.dispatch_state
@@ -287,6 +355,7 @@ function Transport:_request(method, params, callback, options)
   end
   if not ok then
     self.pending[id] = nil
+    self.pending_progress[progress_token] = nil
     close_timer(request.timer)
     callback(nil, err)
   end
@@ -495,6 +564,8 @@ function M.new(opts)
     cwd = opts.cwd,
     env = env,
     debug = opts.debug == true,
+    trace = opts.trace == true,
+    trace_path = opts.trace_path or (vim.fn.stdpath("log") .. "/xcode-mcp.jsonl"),
     client_version = opts.client_version or "0.1.0",
     protocol_version_preference = opts.protocol_version or "2025-06-18",
     max_stderr_length = opts.max_stderr_length or 2000,
@@ -503,6 +574,7 @@ function M.new(opts)
     job_id = nil,
     next_id = 0,
     pending = {},
+    pending_progress = {},
     ready_waiters = {},
     initialized = false,
     initializing = false,

@@ -60,7 +60,7 @@ reported as stale and is not written into the active cache.
 | `disconnect(callback)` | Disconnect and clear workspace, operation, and cached context state. |
 | `is_connected()` | Return the transport's connection state, or `nil` when the transport cannot report it. |
 | `reconcile_operation(name, operation_id)` | Clear the local retry guard for a matching uncertain operation. This does not cancel or verify the operation in Xcode. |
-| `call(tool, arguments, callback)` | Call a raw Xcode MCP tool. This contract is unchanged and does not add workspace context; use a workspace helper for contextual calls. |
+| `call(tool, arguments, callback, options)` | Call a raw Xcode MCP tool. This does not add workspace context; use a workspace helper for contextual calls. `options.on_progress(progress)` receives optional MCP progress notifications. |
 | `refresh_capabilities(callback)` | Refresh the Xcode headless `tools/list` capability map. |
 
 The raw call API remains suitable for tools that are not wrapped by the
@@ -69,7 +69,11 @@ plugin:
 ```lua
 xcode.call("SomeXcodeTool", { example = true }, function(result, err)
   -- result is the normalized MCP result
-end)
+end, {
+  on_progress = function(progress)
+    -- progress.progress, progress.total, progress.message
+  end,
+})
 ```
 
 ### Workspace and selection
@@ -456,6 +460,8 @@ require("xcode").setup({
   mcp_stdio = {
     request_timeout_sec = 120,
     long_running_request_timeout_sec = 0, -- 0 falls back to request_timeout_sec
+    trace = false,
+    trace_path = nil,
   },
   mcp_approval = {
     timeout_sec = 120,
@@ -512,6 +518,7 @@ require("xcode").setup({
   ui = {
     select = nil,                -- replacement for vim.ui.select
     notify = nil,                -- replacement for vim.notify
+    progress = nil,              -- optional live progress callback
   },
   notify = true,
   debug = false,
@@ -521,6 +528,32 @@ require("xcode").setup({
 `startup` is opt-in. `single` opens only when discovery finds one candidate;
 `nearest` chooses the closest candidate; and `select` prompts when multiple
 candidates are found. `project` takes precedence over discovery.
+
+When `mcp_stdio.trace` is enabled, the built-in stdio transport appends complete JSON-RPC messages to `mcp_stdio.trace_path` as JSONL. If no path is supplied, it uses Neovim's standard log directory. Tracing is disabled by default and only applies to the built-in stdio transport. Trace files are unredacted and may contain paths, source, credentials, or other sensitive request and response data. Protect and remove them according to your retention policy; the plugin does not rotate or delete them.
+
+Progress notifications are optional: the default stdio transport requests and forwards standard MCP `notifications/progress` messages, but a server may send none. Missing progress never delays or changes the final request result. Custom transports may ignore `options.on_progress` and continue using the existing completion callback.
+
+The plugin stores the latest progress in `state.get().mcp_progress` and exposes `require("xcode").activity()` for optional statusline integrations. The function returns an empty string when no Xcode operation is active. The plugin does not depend on lualine or any other statusline implementation.
+
+For a message-area integration, configure `ui.progress` with a callback receiving the progress table. This callback is optional and is not enabled by the default configuration. In addition to progress notifications, it receives one terminal event for every request (including requests with no progress) with `terminal = true`, `done = true`, and `status` equal to `success`, `failure`, `cancelled`, or `disconnected`; use that event to clear or update the message area:
+
+```lua
+require("xcode").setup({
+  ui = {
+    progress = function(progress)
+      if progress.terminal then
+        vim.api.nvim_echo({ { "", "None" } }, false, {})
+        return
+      end
+      local message = progress.message or progress.tool or "Working"
+      if progress.progress and progress.total then
+        message = message .. " · " .. progress.progress .. "/" .. progress.total
+      end
+      vim.api.nvim_echo({ { "Xcode: " .. message, "None" } }, false, {})
+    end,
+  },
+})
+```
 
 `mcp_approval` controls how long the plugin waits and how often it retries
 while Xcode requests headless-service permission. It does not enable the

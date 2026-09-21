@@ -41,6 +41,23 @@ connection or tool call. To use another MCP client, pass it as `mcp`:
 require("xcode").setup({ mcp = client })
 ```
 
+The default transport supports optional standard MCP progress notifications.
+For raw tool calls, pass `on_progress` as the fourth argument; servers that do
+not send progress continue to complete normally. The plugin also exposes
+`require("xcode").activity()` and the optional `ui.progress` callback so
+users can integrate progress with a statusline or Neovim's message area
+without the plugin depending on a UI framework. A configured `ui.progress`
+callback receives a terminal event for every request with `terminal = true`,
+`done = true`, and `status` set to `success`, `failure`, `cancelled`, or
+`disconnected`, so integrations can clear or update their message area.
+
+For personal wire debugging, set `mcp_stdio.trace = true` to append complete
+JSON-RPC traffic to `mcp_stdio.trace_path` as JSONL. Tracing is disabled by
+default. Trace files contain unredacted request and response payloads, which
+may include paths, source, credentials, or other sensitive data. Do not commit
+or share them; protect and remove them according to your retention policy. The
+plugin does not rotate or delete trace files.
+
 ### Enable Xcode's headless service
 
 Enable headless mode once in Terminal, outside Neovim:

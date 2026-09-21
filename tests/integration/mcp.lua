@@ -99,6 +99,153 @@ done
   end)
   equal(stdio_ok, true, "stdio MCP transport")
 
+  local progress_trace = vim.fn.tempname()
+  local progress_server = [[
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}'
+      ;;
+    *'"method":"tools/call"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"xcode-mcp.nvim:2","progress":53,"total":67,"message":"Building"}}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"ok":true}}}'
+      ;;
+  esac
+done
+]]
+  local progress_stdio = require("xcode.mcp.stdio").new({
+    command = "/bin/sh",
+    args = { "-c", progress_server },
+    trace = true,
+    trace_path = progress_trace,
+  })
+  local progress_value
+  local progress_result
+  progress_stdio.connect(function(_, connect_err)
+    if connect_err then
+      progress_result = false
+      return
+    end
+    progress_stdio.call("BuildProject", {}, function(result, call_err)
+      progress_result = call_err == nil and result and result.structuredContent and result.structuredContent.ok == true
+      progress_stdio.disconnect()
+    end, {
+      on_progress = function(progress)
+        progress_value = progress
+      end,
+    })
+  end)
+  wait_for(function()
+    return progress_result ~= nil and progress_value ~= nil
+  end)
+  equal(progress_result, true, "stdio MCP request with progress")
+  equal(progress_value.progress, 53, "MCP progress value")
+  equal(progress_value.total, 67, "MCP progress total")
+  equal(progress_value.message, "Building", "MCP progress message")
+  assert(next(progress_stdio.pending) == nil, "completed MCP requests are removed from pending")
+  assert(next(progress_stdio.pending_progress) == nil, "completed MCP progress is removed")
+  local trace = table.concat(vim.fn.readfile(progress_trace), "\n")
+  assert(trace:find('"direction":"send"', 1, true), "MCP trace records outgoing messages")
+  assert(trace:find('"direction":"receive"', 1, true), "MCP trace records incoming messages")
+  vim.fn.delete(progress_trace)
+
+  do
+    local progress_events = {}
+    local progress_callback
+    config.setup({
+      notify = false,
+      ui = {
+        progress = function(progress)
+          table.insert(progress_events, progress)
+        end,
+      },
+    })
+    mcp.set_transport(nil)
+    local unavailable_error
+    mcp.call("BuildProject", {}, function(_, err)
+      unavailable_error = err
+    end)
+    wait_for(function()
+      return unavailable_error ~= nil and #progress_events >= 1
+    end)
+    equal(progress_events[1].status, "failure", "pre-dispatch calls receive terminal progress")
+    assert(progress_events[1].terminal, "pre-dispatch progress is terminal")
+
+    progress_events = {}
+    mcp.set_transport({
+      call = function(tool, args, callback, options)
+        if options and options.on_progress then
+          options.on_progress({ progress = 4, total = 10, message = "Compiling" })
+        end
+        callback({ structuredContent = { ok = true } }, nil)
+      end,
+    })
+    local configured_result
+    local configured_error
+    mcp.call("BuildProject", {}, function(result, err)
+      configured_result = result
+      configured_error = err
+    end, {
+      on_progress = function(progress)
+        progress_callback = progress
+      end,
+    })
+    wait_for(function()
+      return configured_result ~= nil and progress_callback ~= nil and #progress_events >= 2
+    end)
+    equal(configured_error, nil, "configured progress preserves the request callback")
+    equal(progress_callback.message, "Compiling", "request progress callback is preserved")
+    equal(progress_events[1].message, "Compiling", "configured progress receives notifications")
+    equal(progress_events[1].tool, "BuildProject", "configured progress includes the tool")
+    equal(progress_events[1].id, progress_events[2].id, "terminal progress keeps the request ID")
+    equal(progress_events[2].status, "success", "configured progress receives success cleanup")
+    assert(progress_events[2].terminal and progress_events[2].done, "success progress is terminal")
+    assert(state.get().mcp_progress == nil, "progress state is cleared after success")
+
+    progress_events = {}
+    local failed_error
+    mcp.set_transport({
+      call = function(_, _, callback)
+        callback(nil, { message = "request failed" })
+      end,
+    })
+    mcp.call("BuildProject", {}, function(_, err)
+      failed_error = err
+    end)
+    wait_for(function()
+      return failed_error ~= nil and #progress_events >= 1
+    end)
+    equal(progress_events[1].status, "failure", "configured progress receives failure cleanup")
+    assert(progress_events[1].terminal, "failure progress is terminal")
+
+    progress_events = {}
+    local disconnected_error
+    mcp.set_transport({
+      call = function() end,
+      disconnect = function(callback)
+        if callback then
+          callback(true, nil)
+        end
+      end,
+    })
+    mcp.call("BuildProject", {}, function(_, err)
+      disconnected_error = err
+    end)
+    mcp.disconnect()
+    wait_for(function()
+      return disconnected_error ~= nil and #progress_events >= 1
+    end)
+    equal(progress_events[1].status, "disconnected", "configured progress receives disconnect cleanup")
+    assert(progress_events[1].terminal, "disconnect progress is terminal")
+    config.setup({ notify = false, ui = { progress = nil } })
+    xcode.set_mcp(nil)
+  end
+
+  state.set_mcp_progress({ tool = "BuildProject", message = "Compiling sources", progress = 0, total = 100 })
+  equal(xcode.activity(), "Compiling sources", "activity prefers MCP progress messages")
+  state.clear_mcp_progress()
+  equal(xcode.activity(), "", "activity clears completed MCP progress")
+
   config.setup({ developer_dir = "/tmp/configured-developer" })
   local environment_server = [[
 while IFS= read -r line; do
@@ -137,7 +284,7 @@ done
   local timeout_stdio = require("xcode.mcp.stdio").new({
     command = "/bin/sh",
     args = { "-c", timeout_server },
-    request_timeout_sec = 0.01,
+    request_timeout_sec = 0.1,
   })
   local timeout_error
   timeout_stdio.call("NeverResponds", {}, function(_, err)
@@ -148,7 +295,34 @@ done
   end)
   equal(timeout_error.message, "MCP request timed out: tools/call", "MCP request timeout")
   assert(timeout_error.dispatched == true, "timed-out requests record that they were dispatched")
+  assert(next(timeout_stdio.pending) == nil, "timed-out MCP requests are removed from pending")
+  assert(next(timeout_stdio.pending_progress) == nil, "timed-out MCP progress is removed")
   timeout_stdio.disconnect()
+
+  do
+    local disconnect_stdio = require("xcode.mcp.stdio").new({
+      command = "/bin/sh",
+      args = { "-c", timeout_server },
+    })
+    local disconnect_ready
+    disconnect_stdio.connect(function(_, err)
+      disconnect_ready = err == nil
+    end)
+    wait_for(function()
+      return disconnect_ready ~= nil
+    end)
+    local disconnect_error
+    disconnect_stdio.call("NeverResponds", {}, function(_, err)
+      disconnect_error = err
+    end)
+    assert(next(disconnect_stdio.pending_progress) ~= nil, "pending MCP progress is registered")
+    disconnect_stdio.disconnect()
+    wait_for(function()
+      return disconnect_error ~= nil
+    end)
+    assert(next(disconnect_stdio.pending) == nil, "disconnected MCP requests are removed from pending")
+    assert(next(disconnect_stdio.pending_progress) == nil, "disconnected MCP progress is removed")
+  end
 
   do
     local startup_stdio = require("xcode.mcp.stdio").new({
@@ -230,6 +404,8 @@ done
       return write_error ~= nil
     end)
     assert(write_error.dispatched == false, "deterministic write failure is pre-dispatch")
+    assert(next(write_stdio.pending) == nil, "failed writes are removed from pending")
+    assert(next(write_stdio.pending_progress) == nil, "failed writes remove pending MCP progress")
     write_stdio.disconnect()
   end
 
