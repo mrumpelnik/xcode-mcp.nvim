@@ -14,6 +14,8 @@ for _, spec_name in ipairs({
   "testing",
   "mcp",
   "build_server",
+  "build_clean_lifecycle",
+  "lsp_repair",
   "operations",
   "command_contract",
 }) do

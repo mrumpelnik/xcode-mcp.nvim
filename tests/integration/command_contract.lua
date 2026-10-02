@@ -49,6 +49,8 @@ add({
   "XcodeBuildProject",
   "XcodeBuild",
   "XcodeBuildForTesting",
+  "XcodeClean",
+  "XcodeLspRepair",
   "XcodeRepeatLastBuild",
   "XcodeBuildServerSync",
   "XcodeBuildServerStatus",

@@ -186,9 +186,22 @@ require("xcode").setup({
 ```
 
 This creates or refreshes `buildServer.json` beside the selected Xcode
-project or workspace and can restart matching SourceKit-LSP clients. It is
-independent of MCP build and run support. Use `:XcodeBuildServerSync` for a
-manual refresh and `:XcodeBuildServerStatus` to inspect the current state.
+project or workspace. A matching config alone does not mean compiler settings
+are available: `:XcodeBuildServerStatus` also checks for usable Swift source
+mappings and referenced file lists in the parsed compiler database. Use `:XcodeLspRepair` to recover from
+an existing log; if that is not enough, it asks before running `xcodebuild
+clean`, an Xcode MCP build, and a SourceKit-LSP refresh. Normal workspace opens
+and builds never clean automatically. `:XcodeClean` asks before cleaning the
+selected scheme with Apple's `xcodebuild clean`, using the configured DerivedData
+path when available. Cleaning and MCP builds cannot run concurrently, even
+across scheme or destination changes. Clean uses `build_server.timeout_sec`
+(falling back to the MCP request timeout, then 120 seconds), terminates a
+stalled process, and keeps its guard until exit is confirmed. An MCP build
+whose completion is uncertain still blocks cleaning until explicitly
+reconciled with `:XcodeReconcileOperation`. After a standalone clean, use
+`:XcodeBuild` followed by `:XcodeBuildServerSync`.
+Compiler-cache inspection currently targets xcode-build-server 1.3's macOS cache
+layout. These commands are separate from MCP build and run support.
 
 ### Pickers and notifications
 
@@ -227,12 +240,15 @@ for supported terminals and formats.
 ## Commands
 
 Commands cover workspace and context selection, build and run, tests and
-previews, diagnostics, device interaction, build-server synchronization, and
-optional DAP-based interactive debugging.
+previews, diagnostics, device interaction, SourceKit-LSP repair and cleaning,
+build-server synchronization, and optional DAP-based interactive debugging.
 
 ```vim
 :XcodeOpenWorkspace [path]
 :XcodeBuild
+:XcodeClean
+:XcodeLspRepair
+:XcodeBuildServerStatus
 :XcodeRunProject
 :XcodeRunAllTests
 :XcodeTestExplorer

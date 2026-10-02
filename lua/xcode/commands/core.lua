@@ -21,6 +21,23 @@ local function uncertain_operations(name)
       end
     end
   end
+  local build_guard = state.build_guard()
+  if
+    build_guard
+    and (build_guard.uncertain == true or build_guard.phase == "uncertain")
+    and (not name or name == "" or name == "build")
+  then
+    local already_listed = false
+    for _, operation in ipairs(operations) do
+      if operation.name == "build" and operation.id == build_guard.id then
+        already_listed = true
+        break
+      end
+    end
+    if not already_listed then
+      table.insert(operations, build_guard)
+    end
+  end
   table.sort(operations, function(left, right)
     return left.id < right.id
   end)

@@ -127,9 +127,10 @@ local function restart_client(client)
   return true
 end
 
-function M.reload(project_root)
+function M.reload(project_root, reload_options)
   local options = config.get().build_server or {}
-  if options.restart_sourcekit == false then
+  reload_options = reload_options or {}
+  if options.restart_sourcekit == false and reload_options.force ~= true then
     return { status = "disabled", restarted = 0 }
   end
 

@@ -561,8 +561,20 @@ service or approve permissions; use `xcrun mcp-server enable` separately.
 
 `build_server` synchronizes `buildServer.json` with
 [xcode-build-server](https://github.com/SolaWing/xcode-build-server) when
-enabled. `artifacts.roots` permits reading result files outside the paths
-returned directly by Xcode. `preview.handler`, `ui.select`, and `ui.notify`
+enabled. Build-server status distinguishes a matching `buildServer.json` from
+a Swift compiler database with usable source mappings and file lists.
+`:XcodeLspRepair` tries the latest Xcode build
+log first, then asks before running `xcodebuild clean`, an MCP build, and a
+SourceKit-LSP refresh. `:XcodeClean` asks before running `xcodebuild clean` for
+the selected scheme and configured DerivedData path. Clean and MCP build
+operations cannot overlap, including across context changes. Uncertain MCP
+builds block cleaning until completion or explicit reconciliation. Clean uses
+the positive `build_server.timeout_sec`, falling back to the MCP request
+timeout and then 120 seconds; termination keeps its guards until confirmed
+process exit. Normal builds and workspace opens never clean.
+Compiler-cache inspection uses xcode-build-server 1.3's macOS cache layout.
+`artifacts.roots` permits reading result files outside the paths returned
+directly by Xcode. `preview.handler`, `ui.select`, and `ui.notify`
 accept callback functions for custom integrations. `mcp` replaces the default
 stdio transport entirely. Custom MCP transports use dot-call methods:
 `connect(callback)`, `disconnect(callback)`, `is_connected()`,
@@ -599,6 +611,8 @@ where two names share behavior, they are shown together as aliases.
 
 - `:XcodeBuildProject` / `:XcodeBuild`
 - `:XcodeBuildForTesting`
+- `:XcodeClean` (runs `xcodebuild clean` for the selected project/workspace and scheme)
+- `:XcodeLspRepair` (tries existing build logs first; asks before clean and MCP rebuild)
 - `:XcodeRepeatLastBuild`
 - `:XcodeBuildServerSync`
 - `:XcodeBuildServerStatus`

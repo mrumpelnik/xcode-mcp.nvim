@@ -13,6 +13,23 @@ function M.current(name)
   return state.operation(name)
 end
 
+function M.build_guard()
+  return state.build_guard()
+end
+
+function M.begin_build_guard(operation)
+  return state.begin_build_guard(operation)
+end
+
+function M.confirm_build_completion(operation)
+  return state.finish_build_guard(operation)
+end
+
+function M.mark_build_uncertain(operation, err, message)
+  local error = err and (message and message(err) or err.message or tostring(err)) or nil
+  return state.mark_build_guard_uncertain(operation, error)
+end
+
 function M.update(name, operation, details)
   return state.update_operation(name, operation, details)
 end

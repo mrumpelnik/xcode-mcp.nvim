@@ -10,6 +10,7 @@ local initial = {
   stale_operations = {},
   operation_sequence = 0,
   building = false,
+  build_guard = nil,
   running = false,
   run = {
     running = false,
@@ -266,6 +267,50 @@ function M.operation(name)
   return data.operations[name]
 end
 
+function M.build_guard()
+  return data.build_guard and vim.deepcopy(data.build_guard) or nil
+end
+
+function M.begin_build_guard(operation)
+  if data.build_guard then
+    return false,
+      {
+        message = "an Xcode MCP build is still outstanding",
+        code = "build_in_progress",
+        operation = vim.deepcopy(data.build_guard),
+      }
+  end
+  if type(operation) ~= "table" or type(operation.id) ~= "number" then
+    return false, { message = "invalid Xcode build operation", code = "invalid_operation" }
+  end
+  data.build_guard = vim.deepcopy(operation)
+  data.build_guard.physical = true
+  notify_changed()
+  return true, nil
+end
+
+function M.finish_build_guard(operation)
+  local guard = data.build_guard
+  if not guard or not operation or guard.id ~= operation.id then
+    return false
+  end
+  data.build_guard = nil
+  notify_changed()
+  return true
+end
+
+function M.mark_build_guard_uncertain(operation, error)
+  local guard = data.build_guard
+  if not guard or not operation or guard.id ~= operation.id then
+    return false
+  end
+  guard.phase = "uncertain"
+  guard.uncertain = true
+  guard.error = error
+  notify_changed()
+  return true
+end
+
 function M.set_mcp_progress(progress)
   data.mcp_progress = vim.deepcopy(progress)
   notify_changed()
@@ -280,23 +325,26 @@ function M.clear_mcp_progress(progress_id)
 end
 
 function M.reconcile_operation(name, operation_id)
-  local operation = data.operations[name]
+  local active = data.operations[name]
+  local guard = name == "build" and data.build_guard or nil
+  local operation = active and active.id == operation_id and active
+    or guard and guard.id == operation_id and guard
   if not operation then
+    if active or guard then
+      return false,
+        {
+          message = "Xcode operation ID does not match the active operation",
+          code = "operation_id_mismatch",
+          operation = name,
+          expected_id = active and active.id or guard and guard.id,
+          received_id = operation_id,
+        }
+    end
     return false,
       {
         message = "no active Xcode operation named " .. tostring(name),
         code = "operation_not_found",
         operation = name,
-      }
-  end
-  if operation.id ~= operation_id then
-    return false,
-      {
-        message = "Xcode operation ID does not match the active operation",
-        code = "operation_id_mismatch",
-        operation = name,
-        expected_id = operation.id,
-        received_id = operation_id,
       }
   end
   if operation.uncertain ~= true and operation.phase ~= "uncertain" then
@@ -308,9 +356,14 @@ function M.reconcile_operation(name, operation_id)
       }
   end
 
-  data.operations[name] = nil
-  if name == "build" then
-    data.building = false
+  if active and active.id == operation_id then
+    data.operations[name] = nil
+    if name == "build" then
+      data.building = false
+    end
+  end
+  if guard and guard.id == operation_id and (guard.uncertain == true or guard.phase == "uncertain") then
+    data.build_guard = nil
   end
   data.last_operation = vim.tbl_extend("force", vim.deepcopy(operation), {
     phase = "reconciled",

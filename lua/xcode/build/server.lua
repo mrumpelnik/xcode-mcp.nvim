@@ -231,6 +231,286 @@ local function existing_config(target)
   return read_json(target.config_path)
 end
 
+local compiler_database_cache
+
+local function compiler_database_path(target, existing)
+  if not target then
+    return nil, "target_unavailable"
+  end
+  -- xcode-build-server hashes the configured string, not its normalized path.
+  local build_root = type(existing) == "table" and trim(existing.build_root) or nil
+  if not target.root or not target.scheme or not build_root then
+    return nil, "missing_build_root"
+  end
+
+  local home = normalize(vim.env.HOME)
+  if not home then
+    return nil, "home_unavailable"
+  end
+  local md5 = vim.fn.exepath("md5")
+  if type(md5) ~= "string" or md5 == "" then
+    return nil, "md5_unavailable"
+  end
+  local ok, hash = pcall(vim.fn.system, { md5, "-q", "-s", build_root })
+  if not ok or vim.v.shell_error ~= 0 then
+    return nil, "build_root_hash_failed"
+  end
+  hash = trim(hash)
+  if not hash then
+    return nil, "build_root_hash_failed"
+  end
+
+  local cache_root = home .. "/Library/Caches/xcode-build-server/" .. target.root:gsub("/", "-")
+  local database_prefix = existing.skip_validate_bin == true and "compile_file1-" or "compile_file-"
+  return cache_root .. "/" .. database_prefix .. target.scheme .. "-" .. hash, nil
+end
+
+local function is_swift_source(path)
+  return type(path) == "string" and path:match("%.swift$") ~= nil
+end
+
+local function file_list_content(path)
+  if vim.fn.filereadable(path) ~= 1 then
+    return nil
+  end
+
+  local ok, lines = pcall(vim.fn.readfile, path)
+  if not ok or type(lines) ~= "table" then
+    return nil
+  end
+  return table.concat(lines, "\n")
+end
+
+local function file_list_words(content)
+  local words = {}
+  local word = {}
+  local quote
+  local escaped = false
+  local function append_word()
+    if #word > 0 then
+      words[#words + 1] = table.concat(word)
+      word = {}
+    end
+  end
+
+  for index = 1, #content do
+    local character = content:sub(index, index)
+    if escaped then
+      word[#word + 1] = character
+      escaped = false
+    elseif quote == "'" then
+      if character == quote then
+        quote = nil
+      else
+        word[#word + 1] = character
+      end
+    elseif quote then
+      if character == "\\" then
+        escaped = true
+      elseif character == quote then
+        quote = nil
+      else
+        word[#word + 1] = character
+      end
+    elseif character == "\\" then
+      escaped = true
+    elseif character == "'" or character == '"' then
+      quote = character
+    elseif character:match("%s") then
+      append_word()
+    else
+      word[#word + 1] = character
+    end
+  end
+
+  if escaped or quote then
+    return nil
+  end
+  append_word()
+  return words
+end
+
+local function command_file_lists(command)
+  local words = file_list_words(command)
+  if not words then
+    return nil
+  end
+
+  local paths = {}
+  for index, word in ipairs(words) do
+    if word == "-filelist" and words[index + 1] then
+      paths[#paths + 1] = words[index + 1]
+    elseif word:sub(1, 1) == "@" then
+      paths[#paths + 1] = word:sub(2)
+    end
+  end
+  return paths
+end
+
+local function read_file_list(path, directory, file_list_cache, file_lists, seen_file_lists)
+  local resolved = normalize(path, directory)
+  if not resolved then
+    return nil, nil, nil
+  end
+
+  local content = file_list_cache[resolved]
+  if content == nil then
+    content = file_list_content(resolved)
+    file_list_cache[resolved] = content or false
+  elseif content == false then
+    content = nil
+  end
+  if not seen_file_lists[resolved] then
+    seen_file_lists[resolved] = true
+    file_lists[#file_lists + 1] = { path = resolved, content = content }
+  end
+  return resolved, content, content and file_list_words(content) or nil
+end
+
+local function has_swift_mapping(item, base, file_list_cache, file_lists, seen_file_lists)
+  local has_mapping = is_swift_source(item.file)
+  local files = item.files
+  if type(files) == "string" then
+    has_mapping = has_mapping or is_swift_source(files)
+  elseif type(files) == "table" then
+    for _, file in ipairs(files) do
+      if is_swift_source(file) then
+        has_mapping = true
+        break
+      end
+    end
+  end
+
+  local directory = normalize(item.directory, base) or base
+  local command_lists = command_file_lists(item.command)
+  local command_is_usable = command_lists ~= nil
+  for _, file_list in ipairs(command_lists or {}) do
+    local resolved, content, words = read_file_list(
+      file_list,
+      directory,
+      file_list_cache,
+      file_lists,
+      seen_file_lists
+    )
+    if not resolved or content == nil or words == nil then
+      command_is_usable = false
+    end
+  end
+
+  local paths = item.fileLists
+  if type(paths) == "string" then
+    paths = { paths }
+  end
+  if type(paths) == "table" then
+    for _, file_list in ipairs(paths) do
+      local _, content, words = read_file_list(
+        file_list,
+        directory,
+        file_list_cache,
+        file_lists,
+        seen_file_lists
+      )
+      for _, file in ipairs(words or {}) do
+        if is_swift_source(file) then
+          has_mapping = true
+          break
+        end
+      end
+    end
+  end
+  return has_mapping, command_is_usable
+end
+
+local function file_lists_unchanged(file_lists)
+  for _, file_list in ipairs(file_lists or {}) do
+    if file_list_content(file_list.path) ~= file_list.content then
+      return false
+    end
+  end
+  return true
+end
+
+local function compiler_database_status(path, path_error, base, skip_validate_bin)
+  if not path then
+    return { status = path_error or "unavailable", ready = false }
+  end
+
+  local uv = vim.uv or vim.loop
+  local stat = uv and uv.fs_stat(path) or nil
+  if not stat or stat.type ~= "file" then
+    return { status = "missing", ready = false, database_path = path }
+  end
+  if vim.fn.filereadable(path) ~= 1 then
+    return { status = "unreadable", ready = false, database_path = path }
+  end
+
+  local mtime = stat.mtime or {}
+  if
+    compiler_database_cache
+    and compiler_database_cache.path == path
+    and compiler_database_cache.size == stat.size
+    and compiler_database_cache.mtime_sec == (mtime.sec or 0)
+    and compiler_database_cache.mtime_nsec == (mtime.nsec or 0)
+    and file_lists_unchanged(compiler_database_cache.file_lists)
+  then
+    return vim.deepcopy(compiler_database_cache.result)
+  end
+
+  local value, err = read_json(path)
+  local result = { status = "invalid", ready = false, database_path = path, error = err }
+  local file_list_cache = {}
+  local file_lists = {}
+  local seen_file_lists = {}
+  if type(value) == "table" and vim.islist(value) then
+    local swift_commands = 0
+    for _, item in ipairs(value) do
+      if type(item) == "table" and type(item.command) == "string" and trim(item.command) then
+        local command = item.command:lower()
+        local has_swift_compiler = command:find("swiftc", 1, true) ~= nil
+          or command:find("swift-frontend", 1, true) ~= nil
+        local compiler_is_valid = skip_validate_bin or has_swift_compiler
+        if compiler_is_valid then
+          local has_mapping, command_is_usable = has_swift_mapping(
+            item,
+            base,
+            file_list_cache,
+            file_lists,
+            seen_file_lists
+          )
+          if has_mapping and command_is_usable then
+            swift_commands = swift_commands + 1
+          end
+        end
+      end
+    end
+    result = {
+      status = swift_commands > 0 and "ready" or "no_swift_commands",
+      ready = swift_commands > 0,
+      database_path = path,
+      entries = #value,
+      swift_commands = swift_commands,
+    }
+  end
+
+  compiler_database_cache = {
+    path = path,
+    size = stat.size,
+    mtime_sec = mtime.sec or 0,
+    mtime_nsec = mtime.nsec or 0,
+    file_lists = file_lists,
+    result = vim.deepcopy(result),
+  }
+  return result
+end
+
+local function compiler_settings(target, existing)
+  if not target or not config_matches(target, existing) then
+    return { status = "not_configured", ready = false }
+  end
+  local path, path_error = compiler_database_path(target, existing)
+  return compiler_database_status(path, path_error, target.root, existing.skip_validate_bin == true)
+end
+
 local function command_environment()
   local options = build_server_options()
   local environment = util.inherited_environment(options.env) or {}
@@ -318,25 +598,41 @@ local function prepare(options)
   }
 end
 
-local function publish(result, callbacks, context_key)
+local function publish(result, callbacks, context_key, options)
+  options = options or {}
   result = vim.deepcopy(result)
   result.ok = result.status == "success"
-  if not result.stale and result.status == "success" and result.unchanged ~= true then
-    local ok, sourcekit = pcall(require, "xcode.build.sourcekit")
-    if ok then
-      local reload_ok, reload_result = pcall(sourcekit.reload, result.project_root or result.root)
-      result.sourcekit = reload_ok and reload_result
-        or {
-          status = "failure",
+  if not result.stale and result.status == "success" then
+    local target = current_target()
+    local existing = target and existing_config(target) or nil
+    local settings = compiler_settings(target, existing)
+    result.build_server_configured = target ~= nil and config_matches(target, existing)
+    result.compiler_settings = settings
+    result.compiler_settings_ready = settings.ready == true
+    result.lsp_ready = result.build_server_configured and result.compiler_settings_ready
+
+    -- Restart even when the database is missing: starting the build server
+    -- lets it populate that database from existing logs. Readiness is reported
+    -- separately and must not prevent this bootstrap.
+    if options.reload_sourcekit ~= false and (result.unchanged ~= true or options.force_sourcekit == true) then
+      local ok, sourcekit = pcall(require, "xcode.build.sourcekit")
+      if ok then
+        local reload_ok, reload_result = pcall(sourcekit.reload, result.project_root or result.root, {
+          force = options.force_sourcekit == true,
+        })
+        result.sourcekit = reload_ok and reload_result
+          or {
+            status = "failure",
+            restarted = 0,
+            error = tostring(reload_result),
+          }
+      else
+        result.sourcekit = {
+          status = "unavailable",
           restarted = 0,
-          error = tostring(reload_result),
+          error = "SourceKit-LSP integration is unavailable",
         }
-    else
-      result.sourcekit = {
-        status = "unavailable",
-        restarted = 0,
-        error = "SourceKit-LSP integration is unavailable",
-      }
+      end
     end
   end
   if not result.stale then
@@ -408,7 +704,7 @@ local function complete_request(request, result)
     result.generation = request.generation
     result.force = request.options.force == true
   end
-  publish(result, request.callbacks, request.context_key)
+  publish(result, request.callbacks, request.context_key, request.options)
   if not request.process then
     release_request(request)
   end
@@ -464,7 +760,7 @@ local function cancel_pending(reason, message)
     })
     result.generation = request.generation
     result.force = request.options.force == true
-    publish(result, request.callbacks, request.context_key)
+    publish(result, request.callbacks, request.context_key, request.options)
   end
 end
 
@@ -702,6 +998,159 @@ function M.is_available()
   return resolve(configured_command()) ~= nil
 end
 
+function M.current_target()
+  return current_target()
+end
+
+function M.recover_compiler_settings(callback)
+  callback = callback or function() end
+  local target, target_error = current_target()
+  if target_error then
+    local result = result_for(target, target_error.status, {
+      reason = target_error.reason,
+      error = target_error.error,
+      ready = false,
+    })
+    callback(result, { message = result.error, result = vim.deepcopy(result) })
+    return nil
+  end
+
+  local existing, existing_error = existing_config(target)
+  if not config_matches(target, existing) then
+    local result = result_for(target, "failure", {
+      reason = "config_not_ready",
+      error = existing_error or "buildServer.json does not match the selected Xcode context",
+      ready = false,
+    })
+    callback(result, { message = result.error, result = vim.deepcopy(result) })
+    return nil
+  end
+
+  local settings = compiler_settings(target, existing)
+  if settings.ready then
+    callback(
+      result_for(target, "success", {
+        ready = true,
+        unchanged = true,
+        compiler_settings = settings,
+      }),
+      nil
+    )
+    return nil
+  end
+
+  local database_path = settings.database_path
+  if not database_path then
+    local result = result_for(target, "failure", {
+      reason = settings.status,
+      error = "could not locate xcode-build-server's compiler settings cache",
+      compiler_settings = settings,
+      ready = false,
+    })
+    callback(result, { message = result.error, result = vim.deepcopy(result) })
+    return nil
+  end
+
+  local command = configured_command()
+  local executable = resolve(command)
+  if not executable then
+    local result = result_for(target, "unavailable", {
+      reason = "executable_missing",
+      command = command,
+      error = "could not find executable " .. command,
+      compiler_settings = settings,
+      ready = false,
+    })
+    callback(result, { message = result.error, result = vim.deepcopy(result) })
+    return nil
+  end
+
+  local build_root = normalize(existing.build_root, target.root)
+  local cache_directory = vim.fs.dirname(database_path)
+  local mkdir_ok, mkdir_result = pcall(vim.fn.mkdir, cache_directory, "p")
+  if not mkdir_ok or vim.fn.isdirectory(cache_directory) ~= 1 then
+    local result = result_for(target, "failure", {
+      reason = "cache_unavailable",
+      error = "could not create xcode-build-server's compiler settings cache",
+      compiler_settings = settings,
+      ready = false,
+    })
+    callback(result, { message = result.error, result = vim.deepcopy(result), raw = mkdir_result })
+    return nil
+  end
+  local args = { executable, "parse", "-s", build_root, "--scheme", target.scheme, "-o", database_path }
+  if existing.skip_validate_bin == true then
+    table.insert(args, "--skip-validate-bin")
+  end
+  local context_key = state.context_key()
+  local timeout = request_timeout_sec()
+  local ok, process_or_error = pcall(vim.system, args, {
+    cwd = target.root,
+    env = command_environment(),
+    clear_env = true,
+    text = true,
+    timeout = timeout > 0 and math.ceil(timeout * 1000) or nil,
+  }, function(process)
+    vim.schedule(function()
+      local current_settings = compiler_settings(target, existing_config(target))
+      local code = type(process) == "table" and process.code or nil
+      local stdout = type(process) == "table" and trim(process.stdout) or nil
+      local stderr = type(process) == "table" and trim(process.stderr) or nil
+      local result
+      local err
+      if not state.matches_workspace_context(context_key) then
+        result = result_for(target, "skipped", {
+          reason = "context_changed",
+          error = "compiler settings recovery became stale because the active Xcode context changed",
+          stale = true,
+          ready = false,
+        })
+        err = { message = result.error, result = vim.deepcopy(result) }
+      elseif code ~= 0 or not current_settings.ready then
+        result = result_for(target, "failure", {
+          reason = code == 0 and "no_swift_commands" or "parse_failed",
+          command = command,
+          executable = executable,
+          args = args,
+          code = code,
+          stdout = stdout,
+          stderr = stderr,
+          compiler_settings = current_settings,
+          ready = false,
+          error = stderr or stdout or "no Swift compiler commands were found in the latest Xcode build log",
+        })
+        err = { message = result.error, result = vim.deepcopy(result) }
+      else
+        result = result_for(target, "success", {
+          command = command,
+          executable = executable,
+          args = args,
+          code = code,
+          stdout = stdout,
+          stderr = stderr,
+          compiler_settings = current_settings,
+          ready = true,
+        })
+      end
+      callback(result, err)
+    end)
+  end)
+  if not ok then
+    local result = result_for(target, "failure", {
+      reason = "could_not_start",
+      command = command,
+      executable = executable,
+      args = args,
+      error = "could not start xcode-build-server parse: " .. tostring(process_or_error),
+      compiler_settings = settings,
+      ready = false,
+    })
+    callback(result, { message = result.error, result = vim.deepcopy(result) })
+    return nil
+  end
+  return process_or_error
+end
+
 function M.status()
   local options = build_server_options()
   local target = current_target()
@@ -712,8 +1161,10 @@ function M.status()
   if target and target.config_path then
     existing, existing_error = existing_config(target)
   end
+  local configured = target ~= nil and config_matches(target, existing)
+  local settings = compiler_settings(target, existing)
 
-  local status = {
+  return {
     command = configured_command(),
     enabled = options.enabled ~= false,
     automatic_sync = automatic_enabled(options),
@@ -725,13 +1176,18 @@ function M.status()
     project_root = target and target.root or nil,
     scheme = target and target.scheme or active_scheme(current and current.scheme),
     config_path = target and target.config_path or nil,
+    build_root = configured and normalize(existing.build_root, target.root) or nil,
+    build_server_configured = configured,
+    config_matches = configured,
+    compiler_settings = settings,
+    compiler_settings_ready = settings.ready == true,
+    lsp_ready = configured and settings.ready == true,
     existing_scheme = existing and trim(existing.scheme or existing.schemeName) or nil,
     existing_path = existing and (existing.workspace or existing.project or existing.projectPath or existing.xcodeproj)
       or nil,
     existing_error = existing_error,
     last_result = current_result,
   }
-  return status
 end
 
 if vim.api and type(vim.api.nvim_create_autocmd) == "function" then
@@ -790,6 +1246,11 @@ function M.show_status()
     "MCP scheme             " .. value(status.scheme, "none"),
     "Project root           " .. value(status.project_root, "none"),
     "buildServer.json       " .. value(status.config_path, "none"),
+    "Config matches         " .. (status.build_server_configured and "yes" or "no"),
+    "Compiler settings      " .. value(status.compiler_settings.status, "unknown"),
+    "Compiler database      " .. value(status.compiler_settings.database_path, "none"),
+    "Swift compile commands " .. tostring(status.compiler_settings.swift_commands or 0),
+    "LSP ready              " .. (status.lsp_ready and "yes" or "no"),
     "Existing scheme        " .. value(status.existing_scheme, "none"),
     "Last sync              " .. value(last and last.status, "none"),
   }
@@ -805,6 +1266,8 @@ function M.show_status()
     table.insert(lines, "SourceKit error         " .. last.sourcekit.error)
   elseif status.existing_error then
     table.insert(lines, "Config read            " .. status.existing_error)
+  elseif status.compiler_settings.error then
+    table.insert(lines, "Compiler DB read       " .. status.compiler_settings.error)
   end
 
   scratch.open(STATUS_ID, "Xcode Build Server", lines, { filetype = "xcode-build-server" })

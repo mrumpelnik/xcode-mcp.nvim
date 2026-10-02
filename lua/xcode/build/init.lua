@@ -207,6 +207,11 @@ end
 
 local function finish_build(build_result, build_err, callback, request_context, operation, build_context)
   local build_uncertain = request_may_still_be_running(build_err)
+  if build_uncertain then
+    operations.mark_build_uncertain(operation, build_err, mcp.error_message)
+  else
+    operations.confirm_build_completion(operation)
+  end
   if not state.matches_workspace_context(request_context) then
     if build_uncertain then
       mark_uncertain(operation, build_err)
@@ -319,6 +324,24 @@ local function start_build(options, callback)
       callback(nil, err)
       return
     end
+    if require("xcode.build.clean").is_running() then
+      local clean_error = { message = "cannot build while xcodebuild clean is in progress", code = "clean_in_progress" }
+      notify.warn(clean_error.message)
+      callback(nil, clean_error)
+      return
+    end
+    local build_guard = operations.build_guard()
+    local current_build = operations.current("build")
+    if build_guard and (not current_build or current_build.id ~= build_guard.id) then
+      local build_error = {
+        message = "cannot build while an earlier Xcode MCP build is still outstanding",
+        code = "build_in_progress",
+        operation = vim.deepcopy(build_guard),
+      }
+      notify.warn(build_error.message)
+      callback(nil, build_error)
+      return
+    end
     workspace.warn_if_buffer_outside()
     local build_context = state.context_snapshot({ build_for_testing = options.build_for_testing == true })
     local operation, operation_err = operations.begin("build", build_context, {
@@ -327,6 +350,13 @@ local function start_build(options, callback)
     if operation_err then
       notify.warn(operation_err.message)
       callback(nil, operation_err)
+      return
+    end
+    local guarded, guard_error = operations.begin_build_guard(operation)
+    if not guarded then
+      operations.finish("build", operation, { phase = "failed", success = false })
+      notify.warn(guard_error.message)
+      callback(nil, guard_error)
       return
     end
     local request_context = build_context.key
