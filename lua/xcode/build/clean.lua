@@ -227,7 +227,11 @@ function M.run(callback)
   end
 
   local current_state = state.get()
-  if current_state.building or (current_state.operations and current_state.operations.build) or operations.build_guard() then
+  if
+    current_state.building
+    or (current_state.operations and current_state.operations.build)
+    or operations.build_guard()
+  then
     local result = make_result(nil, "failure", {
       reason = "build_in_progress",
       error = "cannot clean build products while an Xcode MCP build is in progress",

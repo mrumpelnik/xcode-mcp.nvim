@@ -327,8 +327,7 @@ end
 function M.reconcile_operation(name, operation_id)
   local active = data.operations[name]
   local guard = name == "build" and data.build_guard or nil
-  local operation = active and active.id == operation_id and active
-    or guard and guard.id == operation_id and guard
+  local operation = active and active.id == operation_id and active or guard and guard.id == operation_id and guard
   if not operation then
     if active or guard then
       return false,

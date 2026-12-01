@@ -24,7 +24,12 @@ return function(ctx)
       return original_exepath(name)
     end
     vim.system = function(_, _, on_exit)
-      return { kill = function() return true end, on_exit = on_exit }
+      return {
+        kill = function()
+          return true
+        end,
+        on_exit = on_exit,
+      }
     end
     config.setup({
       notify = false,

@@ -80,7 +80,11 @@ return function(ctx)
   }
   vim.fn.delete(swift_file_list)
   write_compiler_database(database_path, { file_list_entry })
-  equal(build_server.status().compiler_settings.status, "no_swift_commands", "a missing file list is not a source mapping")
+  equal(
+    build_server.status().compiler_settings.status,
+    "no_swift_commands",
+    "a missing file list is not a source mapping"
+  )
   vim.fn.writefile({ ctx.source }, swift_file_list)
   equal(build_server.status().lsp_ready, true, "a readable file list containing Swift sources is usable")
   vim.fn.delete(swift_file_list)
@@ -88,7 +92,11 @@ return function(ctx)
   vim.fn.writefile({ ctx.source }, swift_file_list)
   equal(build_server.status().lsp_ready, true, "restoring a Swift file list restores readiness")
   vim.fn.writefile({ fixture .. "/Object.o" }, swift_file_list)
-  equal(build_server.status().compiler_settings.status, "no_swift_commands", "changing a file list invalidates cached mappings")
+  equal(
+    build_server.status().compiler_settings.status,
+    "no_swift_commands",
+    "changing a file list invalidates cached mappings"
+  )
   vim.fn.delete(swift_file_list)
   local mixed_file_list_entry = vim.deepcopy(file_list_entry)
   mixed_file_list_entry.command = mixed_file_list_entry.command .. " @" .. swift_file_list
@@ -103,7 +111,11 @@ return function(ctx)
   write_compiler_database(database_path, {
     { command = "swiftc -module-name App", module_name = "App", files = {}, fileLists = {} },
   })
-  equal(build_server.status().compiler_settings.status, "no_swift_commands", "module names alone do not count as mappings")
+  equal(
+    build_server.status().compiler_settings.status,
+    "no_swift_commands",
+    "module names alone do not count as mappings"
+  )
   write_compiler_database(database_path, {})
   equal(build_server.status().compiler_settings.status, "no_swift_commands", "an empty compiler database is not ready")
 
@@ -114,7 +126,11 @@ return function(ctx)
     fileLists = {},
   }
   write_compiler_database(database_path, { wrapper_entry })
-  equal(build_server.status().compiler_settings.status, "no_swift_commands", "wrapper commands require skip_validate_bin")
+  equal(
+    build_server.status().compiler_settings.status,
+    "no_swift_commands",
+    "wrapper commands require skip_validate_bin"
+  )
 
   local config_path = incomplete.config_path
   vim.fn.writefile({
@@ -131,7 +147,11 @@ return function(ctx)
   equal(build_server.status().lsp_ready, true, "skip_validate_bin accepts a wrapper with Swift source mappings")
   wrapper_entry.files = {}
   write_compiler_database(skipped_validation_database, { wrapper_entry })
-  equal(build_server.status().compiler_settings.status, "no_swift_commands", "skip_validate_bin does not accept a wrapper without mappings")
+  equal(
+    build_server.status().compiler_settings.status,
+    "no_swift_commands",
+    "skip_validate_bin does not accept a wrapper without mappings"
+  )
 
   vim.fn.writefile({
     vim.json.encode({

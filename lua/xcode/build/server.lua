@@ -385,13 +385,7 @@ local function has_swift_mapping(item, base, file_list_cache, file_lists, seen_f
   local command_lists = command_file_lists(item.command)
   local command_is_usable = command_lists ~= nil
   for _, file_list in ipairs(command_lists or {}) do
-    local resolved, content, words = read_file_list(
-      file_list,
-      directory,
-      file_list_cache,
-      file_lists,
-      seen_file_lists
-    )
+    local resolved, content, words = read_file_list(file_list, directory, file_list_cache, file_lists, seen_file_lists)
     if not resolved or content == nil or words == nil then
       command_is_usable = false
     end
@@ -403,13 +397,7 @@ local function has_swift_mapping(item, base, file_list_cache, file_lists, seen_f
   end
   if type(paths) == "table" then
     for _, file_list in ipairs(paths) do
-      local _, content, words = read_file_list(
-        file_list,
-        directory,
-        file_list_cache,
-        file_lists,
-        seen_file_lists
-      )
+      local _, content, words = read_file_list(file_list, directory, file_list_cache, file_lists, seen_file_lists)
       for _, file in ipairs(words or {}) do
         if is_swift_source(file) then
           has_mapping = true
@@ -470,13 +458,8 @@ local function compiler_database_status(path, path_error, base, skip_validate_bi
           or command:find("swift-frontend", 1, true) ~= nil
         local compiler_is_valid = skip_validate_bin or has_swift_compiler
         if compiler_is_valid then
-          local has_mapping, command_is_usable = has_swift_mapping(
-            item,
-            base,
-            file_list_cache,
-            file_lists,
-            seen_file_lists
-          )
+          local has_mapping, command_is_usable =
+            has_swift_mapping(item, base, file_list_cache, file_lists, seen_file_lists)
           if has_mapping and command_is_usable then
             swift_commands = swift_commands + 1
           end
